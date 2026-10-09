@@ -1,0 +1,38 @@
+# ================================
+# SECRETS - NUNCA SUBIR ESTO
+# ================================
+.env
+.env.local
+.env.production
+*.key
+*.pem
+
+# ================================
+# Python
+# ================================
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+env/
+.venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+
+# ================================
+# Node
+# ================================
+node_modules/
+dist/
+build/
+*.log
+
+# ================================
+# IDEs y SO
+# ================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
