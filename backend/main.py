@@ -22,20 +22,25 @@ Arquitectura:
 # ==============================================================================
 # FastAPI: framework web asíncrono de alto rendimiento para construir APIs REST.
 # HTTPException: permite lanzar respuestas HTTP con códigos de error específicos.
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 # CORSMiddleware: habilita el intercambio de recursos entre distintos orígenes.
-# Necesario cuando el frontend (GitHub Pages) y el backend (Render) están en
-# dominios diferentes y necesitan comunicarse vía AJAX/fetch.
+# Necesario cuando el frontend y el backend se ejecutan en orígenes diferentes
+# y necesitan comunicarse mediante fetch.
 from fastapi.middleware.cors import CORSMiddleware
 
 # BaseModel: clase base de Pydantic que proporciona validación automática de datos,
 # serialización y documentación de esquemas sin código adicional.
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # os: acceso a variables de entorno del sistema operativo (usado para leer
 # credenciales sensibles que no deben estar hardcodeadas en el código fuente).
 import os
+import logging
+from pathlib import Path
+from datetime import date
+from typing import Optional
 
 # httpx: cliente HTTP asíncrono moderno con soporte nativo para async/await.
 # Se usa para comunicarse con el servidor de Ollama sin bloquear el event loop.
@@ -44,10 +49,35 @@ import httpx
 # psycopg: driver oficial de PostgreSQL para Python (versión 3.x). Ofrece
 # conexiones seguras con soporte para parámetros preparados (anti-SQL injection).
 import psycopg
+import jwt
+from jwt import PyJWKClient
+from jwt.exceptions import PyJWKClientError
 
 # load_dotenv: utilidad que carga las variables definidas en el archivo .env
 # al entorno del proceso. Sigue el principio de "configuración externa al código".
 from dotenv import load_dotenv
+try:
+    from .sql_validator import SQLValidationError, validate_sql
+except ImportError:
+    from sql_validator import SQLValidationError, validate_sql
+
+
+logger = logging.getLogger(__name__)
+MAX_AI_ROWS = 100
+AI_QUERY_TIMEOUT_MS = 10_000
+NO_SUPPORTED_QUERY = "-- NO_SUPPORTED_QUERY"
+
+
+def normalize_generated_sql(sql_generado: str) -> str:
+    """Remove optional Markdown fences and a trailing semicolon."""
+    sql_limpio = sql_generado.strip()
+    if "```" in sql_limpio:
+        import re
+
+        match = re.search(r"```(?:sql)?\s*(.*?)```", sql_limpio, re.DOTALL)
+        if match:
+            sql_limpio = match.group(1).strip()
+    return sql_limpio.rstrip(";").strip()
 
 
 # ==============================================================================
@@ -57,7 +87,8 @@ from dotenv import load_dotenv
 # backend. Esto permite mantener credenciales (URL de Supabase, contraseñas)
 # fuera del repositorio de código, cumpliendo con las buenas prácticas de
 # seguridad (OWASP A02: Cryptographic Failures y A05: Security Misconfiguration).
-load_dotenv()
+BACKEND_ENV_FILE = Path(__file__).resolve().parent / ".env"
+load_dotenv(dotenv_path=BACKEND_ENV_FILE, override=False)
 
 
 # ==============================================================================
@@ -81,11 +112,151 @@ app = FastAPI(
 # ------------------------------------------------------------------------------
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],        # TODO: restringir al dominio del frontend en prod.
+    allow_origins=[
+        origin.strip()
+        for origin in os.getenv("FRONTEND_URL", "http://localhost:5173").split(",")
+        if origin.strip()
+    ],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def verify_supabase_jwt(token: str) -> dict:
+    """Verify a Supabase JWT signature using the algorithm declared in its header."""
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token inválido",
+        )
+
+    algorithm = header.get("alg")
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+
+    if algorithm in {"ES256", "RS256"}:
+        if not supabase_url:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="La configuración de autenticación no está disponible",
+            )
+        try:
+            jwks_client = PyJWKClient(
+                f"{supabase_url}/auth/v1/.well-known/jwks.json"
+            )
+            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            return jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=[algorithm],
+                audience="authenticated",
+                issuer=f"{supabase_url}/auth/v1",
+            )
+        except (jwt.PyJWTError, PyJWKClientError):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token inválido",
+            )
+
+    if algorithm == "HS256":
+        jwt_secret = os.getenv("SUPABASE_JWT_SECRET")
+        if not jwt_secret or not supabase_url:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="La configuración de autenticación no está disponible",
+            )
+        try:
+            return jwt.decode(
+                token,
+                jwt_secret,
+                algorithms=["HS256"],
+                audience="authenticated",
+                issuer=f"{supabase_url}/auth/v1",
+            )
+        except jwt.PyJWTError:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token inválido",
+            )
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Algoritmo de token no permitido",
+    )
+
+
+async def get_authenticated_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> dict:
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token requerido")
+
+    token = credentials.credentials
+    payload = verify_supabase_jwt(token)
+
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido")
+    return payload
+
+
+def resolve_application_user(payload: dict) -> dict:
+    user_id = payload["sub"]
+    db_url = os.getenv("DATABASE_URL")
+    if not db_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="La configuración de base de datos no está disponible",
+        )
+
+    try:
+        with psycopg.connect(db_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id_usuario, id_persona, rol_sistema, activo
+                    FROM usuario_sistema
+                    WHERE id_usuario = %s
+                    """,
+                    (user_id,),
+                )
+                row = cur.fetchone()
+    except psycopg.Error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No fue posible consultar el usuario de aplicación",
+        )
+
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Usuario no autorizado")
+    if not row[3]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Usuario inactivo")
+
+    role = row[2]
+    if role not in {"admin", "supervisor", "bodega"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Rol no autorizado")
+    return {"id_usuario": row[0], "id_persona": row[1], "role": role, "activo": row[3]}
+
+
+async def get_current_application_user(payload: dict = Depends(get_authenticated_user)) -> dict:
+    return resolve_application_user(payload)
+
+
+async def require_internal_user(user: dict = Depends(get_current_application_user)) -> dict:
+    if user["role"] not in {"admin", "supervisor", "bodega"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permiso insuficiente")
+    return user
+
+
+async def require_admin(user: dict = Depends(get_current_application_user)) -> dict:
+    if user["role"] != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Se requiere rol admin")
+    return user
 
 
 # ==============================================================================
@@ -100,30 +271,56 @@ app.add_middleware(
 # formatos como JSON o SQL DDL por su mejor desempeño en modelos de 7B
 # parámetros que tienen ventanas de contexto limitadas.
 # ==============================================================================
+
+
 ESQUEMA_BD = """
-Tablas disponibles en la base de datos PostgreSQL:
+ESQUEMA AUTORIZADO DE CONSULTA — PostgreSQL
 
-1. Rol (id_rol, nombre_rol, descripcion, estado)
-   - Catálogo de roles del taller: Maestro Tapicero, Costurero, Cortador, etc.
+IMPORTANTE:
+Solo puedes consultar las siguientes tres vistas.
+Todas pertenecen al esquema ai_text2sql.
+No existen otras fuentes autorizadas para este asistente.
 
-2. EstadoOrden (id_estado, nombre)
-   - Estados por los que pasa una orden: Pendiente, En proceso, Finalizada, etc.
+1. ai_text2sql.ai_v_stock_critico
+   - id_material: integer
+   - material: character varying
+   - tipo: character varying
+   - stock_total: double precision
+   - unidad_medida: character varying
 
-3. TipoMaterial (id_tipo_material, nombre)
-   - Categorías de materiales: Cuero, Tela, Espuma, Pegamento, Metal, Hilo.
+   Uso: consultar materiales con existencias bajas.
 
-4. TipoTapizado (id_tipo_tapizado, nombre)
-   - Tipos de trabajo: Sofá, Silla, Restauración, Personalizado, Cabecera.
+2. ai_text2sql.ai_v_ordenes_activas
+   - id_orden: integer
+   - descripcion: character varying
+   - fecha_creacion: date
+   - fecha_fin_estimada: date
+   - estado: character varying
+   - tipo_tapizado: character varying
+   - prioridad: character varying
 
-5. Material (id_material, nombre, id_tipo_material, unidad_medida, estado)
+   Uso: consultar órdenes que todavía no están finalizadas ni canceladas.
 
-6. Inventario (id_inventario, id_material, cantidad, ubicacion, lote, estado)
+3. ai_text2sql.ai_v_consumo_por_orden
+   - id_orden: integer
+   - material: character varying
+   - cantidad_consumida: double precision
+   - unidad_medida: character varying
 
-7. Persona (id_persona, cedula, nombre, apellido1, apellido2, telefono, email)
+   Uso: consultar materiales y cantidades consumidas por orden.
 
-8. Empleado (id_empleado, id_persona, puesto, experiencia, estado)
-
-9. OrdenTrabajo (id_orden, id_cliente, descripcion, fecha_creacion, fecha_fin_estimada, id_estado, id_tipo_tapizado, prioridad)
+REGLAS:
+- Genera exclusivamente una sentencia SELECT.
+- Utiliza únicamente las tres vistas y columnas descritas.
+- Escribe siempre los nombres de las vistas con su esquema completo.
+- No inventes tablas, vistas ni columnas.
+- No utilices CTE, INSERT, UPDATE, DELETE, DDL ni comandos administrativos.
+- No consultes esquemas públicos, catálogos del sistema ni tablas de autenticación.
+- No utilices funciones SQL salvo agregaciones básicas como COUNT, SUM, AVG, MIN y MAX.
+- Para limitar resultados puedes utilizar LIMIT.
+- Si una pregunta no puede responderse con estas vistas, no inventes una consulta.
+  Devuelve únicamente: -- NO_SUPPORTED_QUERY
+- Devuelve exclusivamente SQL, sin explicaciones ni bloques Markdown.
 """
 
 
@@ -145,6 +342,154 @@ class ConsultaRequest(BaseModel):
                         "¿Qué categorías de materiales hay?").
     """
     pregunta: str
+
+
+class EmployeeCreate(BaseModel):
+    cedula: str = Field(min_length=1)
+    nombre: str = Field(min_length=1)
+    apellido1: str = Field(min_length=1)
+    apellido2: Optional[str] = None
+    telefono: Optional[str] = None
+    email: Optional[str] = None
+    puesto: str = Field(min_length=1)
+    fecha_ingreso: Optional[date] = None
+    experiencia: Optional[str] = None
+    estado: str = "Activo"
+    observaciones: Optional[str] = None
+
+
+class EmployeeUpdate(BaseModel):
+    cedula: Optional[str] = None
+    nombre: Optional[str] = None
+    apellido1: Optional[str] = None
+    apellido2: Optional[str] = None
+    telefono: Optional[str] = None
+    email: Optional[str] = None
+    puesto: Optional[str] = None
+    fecha_ingreso: Optional[date] = None
+    experiencia: Optional[str] = None
+    estado: Optional[str] = None
+    observaciones: Optional[str] = None
+
+
+class MaterialCreate(BaseModel):
+    nombre: str
+    id_tipo_material: int
+    unidad_medida: str
+    estado: str = "Activo"
+
+
+class MaterialUpdate(BaseModel):
+    nombre: Optional[str] = None
+    id_tipo_material: Optional[int] = None
+    unidad_medida: Optional[str] = None
+    estado: Optional[str] = None
+
+
+class InventoryCreate(BaseModel):
+    id_material: int
+    cantidad: float = Field(ge=0)
+    ubicacion: Optional[str] = None
+    lote: Optional[str] = None
+    fecha_entrada: Optional[date] = None
+    fecha_salida: Optional[date] = None
+    estado: Optional[str] = "Disponible"
+    observaciones: Optional[str] = None
+
+
+class InventoryUpdate(BaseModel):
+    id_material: Optional[int] = None
+    cantidad: Optional[float] = Field(default=None, ge=0)
+    ubicacion: Optional[str] = None
+    lote: Optional[str] = None
+    fecha_entrada: Optional[date] = None
+    fecha_salida: Optional[date] = None
+    estado: Optional[str] = None
+    observaciones: Optional[str] = None
+
+
+class SupplierCreate(BaseModel):
+    cedula: str = Field(min_length=1)
+    nombre: str = Field(min_length=1)
+    apellido1: str = Field(min_length=1)
+    apellido2: Optional[str] = None
+    telefono: Optional[str] = None
+    email: Optional[str] = None
+    contacto: str = Field(min_length=1)
+    direccion: str = Field(min_length=1)
+    estado: str = "Activo"
+
+
+class SupplierUpdate(BaseModel):
+    cedula: Optional[str] = None
+    nombre: Optional[str] = None
+    apellido1: Optional[str] = None
+    apellido2: Optional[str] = None
+    telefono: Optional[str] = None
+    email: Optional[str] = None
+    contacto: Optional[str] = None
+    direccion: Optional[str] = None
+    estado: Optional[str] = None
+
+
+class SupplierMaterialCreate(BaseModel):
+    id_material: int
+    precio_unitario: float
+    tiempo_entrega_dias: int
+    condiciones: str
+    observaciones: Optional[str] = None
+
+
+class WorkOrderCreate(BaseModel):
+    id_cliente: Optional[int] = None
+    descripcion: Optional[str] = None
+    fecha_creacion: Optional[date] = None
+    fecha_inicio: Optional[date] = None
+    fecha_fin_estimada: Optional[date] = None
+    id_estado: int
+    id_tipo_tapizado: int
+    prioridad: Optional[str] = None
+    observaciones: Optional[str] = None
+
+
+class WorkOrderUpdate(BaseModel):
+    id_cliente: Optional[int] = None
+    descripcion: Optional[str] = None
+    fecha_creacion: Optional[date] = None
+    fecha_inicio: Optional[date] = None
+    fecha_fin_estimada: Optional[date] = None
+    id_estado: Optional[int] = None
+    id_tipo_tapizado: Optional[int] = None
+    prioridad: Optional[str] = None
+    observaciones: Optional[str] = None
+
+
+class WorkOrderMaterialCreate(BaseModel):
+    id_material: int
+    cantidad_consumida: float
+    unidad_medida: str
+    observaciones: Optional[str] = None
+
+
+class WorkOrderEmployeeCreate(BaseModel):
+    id_empleado: int
+    rol: str
+    fecha_asignacion: Optional[date] = None
+    fecha_fin: Optional[date] = None
+    observaciones: Optional[str] = None
+
+
+class WorkOrderMaterialUpdate(BaseModel):
+    cantidad_consumida: Optional[float] = Field(default=None, ge=0)
+    unidad_medida: Optional[str] = None
+    observaciones: Optional[str] = None
+
+
+class WorkOrderEmployeeUpdate(BaseModel):
+    rol: Optional[str] = None
+    fecha_asignacion: Optional[date] = None
+    fecha_fin: Optional[date] = None
+    observaciones: Optional[str] = None
 
 
 # ==============================================================================
@@ -176,11 +521,792 @@ def health_check():
     return {"status": "healthy"}
 
 
+@app.get("/auth/me", tags=["Autenticación"])
+async def auth_me(user: dict = Depends(get_current_application_user)):
+    return {
+        "authenticated": True,
+        "user_id": str(user["id_usuario"]),
+        "role": user["role"],
+        "profile": {"id_persona": user["id_persona"]},
+    }
+
+
+@app.get("/employees", tags=["Administración"])
+async def list_employees(admin: dict = Depends(require_admin)):
+    db_url = os.getenv("DATABASE_URL")
+    if not db_url:
+        raise HTTPException(status_code=503, detail="La configuración de base de datos no está disponible")
+    try:
+        with psycopg.connect(db_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT e.id_empleado, e.id_persona, e.puesto, e.fecha_ingreso,
+                           e.experiencia, e.estado, e.observaciones,
+                           p.cedula, p.nombre, p.apellido1, p.apellido2, p.telefono, p.email,
+                           u.rol_sistema, u.activo
+                    FROM empleado e
+                    JOIN persona p ON p.id_persona = e.id_persona
+                    LEFT JOIN usuario_sistema u ON u.id_persona = p.id_persona
+                    ORDER BY e.id_empleado
+                    """
+                )
+                columns = [description.name for description in cur.description]
+                rows = cur.fetchall()
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar los empleados")
+    return [dict(zip(columns, row)) for row in rows]
+
+
+@app.post("/employees", tags=["Administración"])
+async def create_employee(payload: EmployeeCreate, admin: dict = Depends(require_admin)):
+    if not payload.cedula.strip() or not payload.nombre.strip() or not payload.apellido1.strip() or not payload.puesto.strip():
+        raise HTTPException(status_code=422, detail="Complete los datos obligatorios del empleado")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO persona (cedula,nombre,apellido1,apellido2,telefono,email)
+                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id_persona""",
+                    (payload.cedula.strip(), payload.nombre.strip(), payload.apellido1.strip(),
+                     payload.apellido2, payload.telefono, payload.email),
+                )
+                person_id = cur.fetchone()[0]
+                cur.execute(
+                    """INSERT INTO empleado
+                       (id_persona,puesto,fecha_ingreso,experiencia,estado,observaciones)
+                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id_empleado""",
+                    (person_id, payload.puesto.strip(), payload.fecha_ingreso,
+                     payload.experiencia, payload.estado, payload.observaciones),
+                )
+                return {"id_empleado": cur.fetchone()[0], "id_persona": person_id}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.patch("/employees/{employee_id}", tags=["Administración"])
+async def update_employee(employee_id: int, payload: EmployeeUpdate, admin: dict = Depends(require_admin)):
+    fields = payload.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(status_code=422, detail="No hay cambios para aplicar")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id_persona FROM empleado WHERE id_empleado=%s", (employee_id,))
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Empleado no encontrado")
+                person_id = row[0]
+                person_fields = {key: value for key, value in fields.items() if key in {
+                    "cedula", "nombre", "apellido1", "apellido2", "telefono", "email"
+                }}
+                employee_fields = {key: value for key, value in fields.items() if key in {
+                    "puesto", "fecha_ingreso", "experiencia", "estado", "observaciones"
+                }}
+                for key in ("cedula", "nombre", "apellido1", "puesto"):
+                    if key in fields and isinstance(fields[key], str) and not fields[key].strip():
+                        raise HTTPException(status_code=422, detail="Los campos obligatorios no pueden estar vacíos")
+                if person_fields:
+                    parts = [f"{key}=%s" for key in person_fields]
+                    cur.execute(f"UPDATE persona SET {', '.join(parts)} WHERE id_persona=%s",
+                                [*person_fields.values(), person_id])
+                if employee_fields:
+                    parts = [f"{key}=%s" for key in employee_fields]
+                    cur.execute(f"UPDATE empleado SET {', '.join(parts)} WHERE id_empleado=%s",
+                                [*employee_fields.values(), employee_id])
+                return {"id_empleado": employee_id, "updated": True}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.post("/employees/{employee_id}/deactivate", tags=["Administración"])
+async def deactivate_employee(employee_id: int, admin: dict = Depends(require_admin)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT e.id_persona FROM empleado e
+                       LEFT JOIN usuario_sistema u ON u.id_persona=e.id_persona
+                       WHERE e.id_empleado=%s""",
+                    (employee_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Empleado no encontrado")
+                if row[0] == admin["id_persona"]:
+                    raise HTTPException(status_code=409, detail="No puede desactivar su propio usuario administrador")
+                cur.execute(
+                    "UPDATE empleado SET estado=%s WHERE id_empleado=%s RETURNING id_empleado",
+                    ("Inactivo", employee_id),
+                )
+                return {"id_empleado": cur.fetchone()[0], "estado": "Inactivo"}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+def operational_db_url() -> str:
+    db_url = os.getenv("DATABASE_URL")
+    if not db_url:
+        raise HTTPException(status_code=503, detail="La configuración operativa no está disponible")
+    return db_url
+
+
+def rows_as_dict(cur, rows):
+    columns = [description.name for description in cur.description]
+    return [dict(zip(columns, row)) for row in rows]
+
+
+def database_write_error(exc: psycopg.Error) -> HTTPException:
+    if isinstance(exc, psycopg.errors.UniqueViolation):
+        return HTTPException(status_code=409, detail="Ya existe un registro con estos datos")
+    if isinstance(exc, psycopg.errors.ForeignKeyViolation):
+        return HTTPException(status_code=422, detail="El registro referencia datos que no existen")
+    if isinstance(exc, psycopg.errors.CheckViolation):
+        return HTTPException(status_code=422, detail="Los datos no cumplen las reglas de la operación")
+    return HTTPException(status_code=503, detail="No fue posible guardar la operación")
+
+
+# ===================== MATERIALES =====================
+@app.get("/catalogs/material-types", tags=["Catálogos"])
+async def list_material_types(user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id_tipo_material, nombre FROM tipomaterial ORDER BY nombre")
+                return rows_as_dict(cur, cur.fetchall())
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar los tipos de material")
+
+
+@app.get("/materials", tags=["Operaciones"])
+async def list_materials(search: str = "", estado: str = "", user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT m.id_material, m.nombre, m.id_tipo_material, tm.nombre AS tipo_material,
+                           m.unidad_medida, m.estado, m.created_at
+                    FROM material m
+                    JOIN tipomaterial tm ON tm.id_tipo_material = m.id_tipo_material
+                    WHERE (%s = '' OR LOWER(m.nombre) LIKE LOWER(%s))
+                      AND (%s = '' OR m.estado = %s)
+                    ORDER BY m.nombre
+                    """,
+                    (search, f"%{search}%", estado, estado),
+                )
+                return rows_as_dict(cur, cur.fetchall())
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar los materiales")
+
+
+@app.post("/materials", tags=["Operaciones"])
+async def create_material(payload: MaterialCreate, admin: dict = Depends(require_admin)):
+    if not payload.nombre.strip() or not payload.unidad_medida.strip():
+        raise HTTPException(status_code=422, detail="Nombre y unidad de medida son obligatorios")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO material (nombre, id_tipo_material, unidad_medida, estado) VALUES (%s,%s,%s,%s) RETURNING id_material",
+                    (payload.nombre.strip(), payload.id_tipo_material, payload.unidad_medida.strip(), payload.estado),
+                )
+                return {"id_material": cur.fetchone()[0]}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+# ===================== ÓRDENES DE TRABAJO =====================
+@app.get("/catalogs/work-orders", tags=["Catálogos"])
+async def list_work_order_catalogs(user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id_estado,nombre FROM estadoorden ORDER BY id_estado")
+                statuses = rows_as_dict(cur, cur.fetchall())
+                cur.execute("SELECT id_tipo_tapizado,nombre FROM tipotapizado ORDER BY nombre")
+                upholstery = rows_as_dict(cur, cur.fetchall())
+                cur.execute("SELECT id_persona,nombre,apellido1,apellido2 FROM persona ORDER BY nombre,apellido1")
+                people = rows_as_dict(cur, cur.fetchall())
+                cur.execute("SELECT id_empleado,puesto FROM empleado WHERE estado=%s ORDER BY id_empleado", ("Activo",))
+                employees = rows_as_dict(cur, cur.fetchall())
+                cur.execute("SELECT id_material,nombre,unidad_medida FROM material WHERE estado=%s ORDER BY nombre", ("Activo",))
+                materials = rows_as_dict(cur, cur.fetchall())
+                return {"statuses": statuses, "upholstery_types": upholstery, "people": people,
+                        "employees": employees, "materials": materials}
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar los catálogos")
+
+
+@app.get("/work-orders", tags=["Operaciones"])
+async def list_work_orders(search: str = "", estado: str = "", prioridad: str = "", user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT o.id_orden, o.id_cliente, o.descripcion, o.fecha_creacion,
+                           o.fecha_inicio, o.fecha_fin_estimada, o.id_estado,
+                           e.nombre AS estado, o.id_tipo_tapizado, t.nombre AS tipo_tapizado,
+                           o.prioridad, o.observaciones, o.created_at,
+                           p.nombre AS cliente_nombre, p.apellido1 AS cliente_apellido1
+                    FROM ordentrabajo o
+                    JOIN estadoorden e ON e.id_estado = o.id_estado
+                    JOIN tipotapizado t ON t.id_tipo_tapizado = o.id_tipo_tapizado
+                    LEFT JOIN persona p ON p.id_persona = o.id_cliente
+                    WHERE (%s = '' OR LOWER(COALESCE(o.descripcion,'')) LIKE LOWER(%s)
+                           OR LOWER(COALESCE(p.nombre,'')) LIKE LOWER(%s))
+                      AND (%s = '' OR e.nombre = %s)
+                      AND (%s = '' OR o.prioridad = %s)
+                    ORDER BY o.fecha_creacion DESC NULLS LAST, o.id_orden DESC
+                    """,
+                    (search, f"%{search}%", f"%{search}%", estado, estado, prioridad, prioridad),
+                )
+                return rows_as_dict(cur, cur.fetchall())
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar las órdenes")
+
+
+@app.get("/work-orders/{order_id}", tags=["Operaciones"])
+async def get_work_order(order_id: int, user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT o.id_orden, o.id_cliente, o.descripcion, o.fecha_creacion,
+                              o.fecha_inicio,o.fecha_fin_estimada,o.id_estado,e.nombre AS estado,
+                              o.id_tipo_tapizado,t.nombre AS tipo_tapizado,o.prioridad,o.observaciones
+                       FROM ordentrabajo o
+                       JOIN estadoorden e ON e.id_estado=o.id_estado
+                       JOIN tipotapizado t ON t.id_tipo_tapizado=o.id_tipo_tapizado
+                       WHERE o.id_orden=%s""",
+                    (order_id,),
+                )
+                order_row = cur.fetchone()
+                if order_row is None:
+                    raise HTTPException(status_code=404, detail="Orden no encontrada")
+                order = dict(zip([d.name for d in cur.description], order_row))
+
+                cur.execute(
+                    """SELECT otm.id_otm,otm.id_material,m.nombre AS material,
+                              otm.cantidad_consumida,otm.unidad_medida,otm.observaciones
+                       FROM ordentrabajo_material otm
+                       JOIN material m ON m.id_material=otm.id_material
+                       WHERE otm.id_orden=%s ORDER BY m.nombre""",
+                    (order_id,),
+                )
+                order["materials"] = rows_as_dict(cur, cur.fetchall())
+
+                cur.execute(
+                    """SELECT ote.id_ote,ote.id_empleado,pm.nombre,pm.apellido1,
+                              pm.apellido2,emp.puesto,ote.rol,ote.fecha_asignacion,
+                              ote.fecha_fin,ote.observaciones
+                       FROM ordentrabajo_empleado ote
+                       JOIN empleado emp ON emp.id_empleado=ote.id_empleado
+                       JOIN persona pm ON pm.id_persona=emp.id_persona
+                       WHERE ote.id_orden=%s ORDER BY ote.fecha_asignacion""",
+                    (order_id,),
+                )
+                order["employees"] = rows_as_dict(cur, cur.fetchall())
+                return order
+    except HTTPException:
+        raise
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar la orden")
+
+
+@app.post("/work-orders", tags=["Operaciones"])
+async def create_work_order(payload: WorkOrderCreate, user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO ordentrabajo
+                       (id_cliente,descripcion,fecha_creacion,fecha_inicio,fecha_fin_estimada,
+                        id_estado,id_tipo_tapizado,prioridad,observaciones)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id_orden""",
+                    (payload.id_cliente, payload.descripcion, payload.fecha_creacion,
+                     payload.fecha_inicio, payload.fecha_fin_estimada, payload.id_estado,
+                     payload.id_tipo_tapizado, payload.prioridad, payload.observaciones),
+                )
+                return {"id_orden": cur.fetchone()[0]}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.patch("/work-orders/{order_id}", tags=["Operaciones"])
+async def update_work_order(order_id: int, payload: WorkOrderUpdate, user: dict = Depends(require_internal_user)):
+    fields = payload.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(status_code=422, detail="No hay cambios para aplicar")
+    set_parts = [f"{field} = %s" for field in fields]
+    values = [*fields.values(), order_id]
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"UPDATE ordentrabajo SET {', '.join(set_parts)} WHERE id_orden=%s RETURNING id_orden", values)
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Orden no encontrada")
+                return {"id_orden": row[0]}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.delete("/work-orders/{order_id}", tags=["Operaciones"])
+async def delete_work_order(order_id: int, user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM ordentrabajo WHERE id_orden=%s RETURNING id_orden", (order_id,))
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Orden no encontrada")
+                return {"deleted": True, "id_orden": row[0]}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.post("/work-orders/{order_id}/materials", tags=["Operaciones"])
+async def add_work_order_material(order_id: int, payload: WorkOrderMaterialCreate, user: dict = Depends(require_internal_user)):
+    if payload.cantidad_consumida < 0:
+        raise HTTPException(status_code=422, detail="La cantidad consumida no puede ser negativa")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO ordentrabajo_material
+                       (id_orden,id_material,cantidad_consumida,unidad_medida,observaciones)
+                       VALUES (%s,%s,%s,%s,%s) RETURNING id_otm""",
+                    (order_id, payload.id_material, payload.cantidad_consumida,
+                     payload.unidad_medida, payload.observaciones),
+                )
+                return {"id_otm": cur.fetchone()[0]}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.post("/work-orders/{order_id}/employees", tags=["Operaciones"])
+async def add_work_order_employee(order_id: int, payload: WorkOrderEmployeeCreate, user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO ordentrabajo_empleado
+                       (id_orden,id_empleado,rol,fecha_asignacion,fecha_fin,observaciones)
+                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id_ote""",
+                    (order_id, payload.id_empleado, payload.rol, payload.fecha_asignacion,
+                     payload.fecha_fin, payload.observaciones),
+                )
+                return {"id_ote": cur.fetchone()[0]}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.patch("/work-orders/{order_id}/materials/{material_record_id}", tags=["Operaciones"])
+async def update_work_order_material(
+    order_id: int,
+    material_record_id: int,
+    payload: WorkOrderMaterialUpdate,
+    user: dict = Depends(require_internal_user),
+):
+    fields = payload.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(status_code=422, detail="No hay cambios para aplicar")
+    if "unidad_medida" in fields and not fields["unidad_medida"].strip():
+        raise HTTPException(status_code=422, detail="La unidad de medida es obligatoria")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                parts = [f"{key}=%s" for key in fields]
+                cur.execute(
+                    f"""UPDATE ordentrabajo_material SET {', '.join(parts)}
+                        WHERE id_orden=%s AND id_otm=%s RETURNING id_otm""",
+                    [*fields.values(), order_id, material_record_id],
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Consumo de material no encontrado")
+                return {"id_otm": row[0], "updated": True}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.patch("/work-orders/{order_id}/employees/{employee_record_id}", tags=["Operaciones"])
+async def update_work_order_employee(
+    order_id: int,
+    employee_record_id: int,
+    payload: WorkOrderEmployeeUpdate,
+    user: dict = Depends(require_internal_user),
+):
+    fields = payload.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(status_code=422, detail="No hay cambios para aplicar")
+    if "rol" in fields and not fields["rol"].strip():
+        raise HTTPException(status_code=422, detail="El rol de asignación es obligatorio")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                parts = [f"{key}=%s" for key in fields]
+                cur.execute(
+                    f"""UPDATE ordentrabajo_empleado SET {', '.join(parts)}
+                        WHERE id_orden=%s AND id_ote=%s RETURNING id_ote""",
+                    [*fields.values(), order_id, employee_record_id],
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Asignación de empleado no encontrada")
+                return {"id_ote": row[0], "updated": True}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.patch("/materials/{material_id}", tags=["Operaciones"])
+async def update_material(material_id: int, payload: MaterialUpdate, admin: dict = Depends(require_admin)):
+    fields = payload.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(status_code=422, detail="No hay cambios para aplicar")
+    set_parts = []
+    values = []
+    for field in ("nombre", "id_tipo_material", "unidad_medida", "estado"):
+        if field in fields:
+            value = fields[field].strip() if isinstance(fields[field], str) else fields[field]
+            if field in {"nombre", "unidad_medida"} and not value:
+                raise HTTPException(status_code=422, detail="Los campos de texto no pueden estar vacíos")
+            set_parts.append(f"{field} = %s")
+            values.append(value)
+    values.append(material_id)
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"UPDATE material SET {', '.join(set_parts)} WHERE id_material = %s RETURNING id_material", values)
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Material no encontrado")
+                return {"id_material": row[0]}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.delete("/inventory/{inventory_id}", tags=["Operaciones"])
+async def delete_inventory(inventory_id: int, user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM inventario WHERE id_inventario = %s RETURNING id_inventario", (inventory_id,))
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Registro de inventario no encontrado")
+                return {"deleted": True, "id_inventario": row[0]}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+# ===================== PROVEEDORES =====================
+@app.get("/suppliers", tags=["Operaciones"])
+async def list_suppliers(search: str = "", estado: str = "", user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT pr.id_proveedor, pr.id_persona, pr.contacto, pr.telefono,
+                           pr.email, pr.direccion, pr.estado, pr.created_at,
+                           p.cedula, p.nombre, p.apellido1, p.apellido2
+                    FROM proveedor pr
+                    JOIN persona p ON p.id_persona = pr.id_persona
+                    WHERE (%s = '' OR LOWER(p.nombre) LIKE LOWER(%s)
+                           OR LOWER(p.apellido1) LIKE LOWER(%s)
+                           OR LOWER(pr.email) LIKE LOWER(%s)
+                           OR pr.contacto LIKE %s)
+                      AND (%s = '' OR pr.estado = %s)
+                    ORDER BY p.nombre, p.apellido1
+                    """,
+                    (search, f"%{search}%", f"%{search}%", f"%{search}%", f"%{search}%",
+                     estado, estado),
+                )
+                return rows_as_dict(cur, cur.fetchall())
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar los proveedores")
+
+
+@app.post("/suppliers", tags=["Operaciones"])
+async def create_supplier(payload: SupplierCreate, admin: dict = Depends(require_admin)):
+    required = (payload.cedula.strip(), payload.nombre.strip(), payload.apellido1.strip(),
+                payload.contacto.strip(), payload.direccion.strip())
+    if not all(required):
+        raise HTTPException(status_code=422, detail="Complete los datos obligatorios del proveedor")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO persona (cedula,nombre,apellido1,apellido2,telefono,email)
+                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id_persona""",
+                    (payload.cedula.strip(), payload.nombre.strip(), payload.apellido1.strip(),
+                     payload.apellido2, payload.telefono, payload.email),
+                )
+                id_persona = cur.fetchone()[0]
+                cur.execute(
+                    """INSERT INTO proveedor
+                       (id_persona,contacto,telefono,email,direccion,estado)
+                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id_proveedor""",
+                    (id_persona, payload.contacto.strip(), payload.telefono or "",
+                     payload.email or "", payload.direccion.strip(), payload.estado),
+                )
+                return {"id_proveedor": cur.fetchone()[0], "id_persona": id_persona}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.patch("/suppliers/{supplier_id}", tags=["Operaciones"])
+async def update_supplier(supplier_id: int, payload: SupplierUpdate, admin: dict = Depends(require_admin)):
+    fields = payload.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(status_code=422, detail="No hay cambios para aplicar")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id_persona FROM proveedor WHERE id_proveedor = %s", (supplier_id,))
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Proveedor no encontrado")
+                id_persona = row[0]
+
+                persona_fields = {k: v for k, v in fields.items() if k in {"cedula", "nombre", "apellido1", "apellido2", "telefono", "email"}}
+                supplier_fields = {k: v for k, v in fields.items() if k in {"contacto", "direccion", "estado"}}
+                if persona_fields:
+                    parts = [f"{field} = %s" for field in persona_fields]
+                    cur.execute(
+                        f"UPDATE persona SET {', '.join(parts)} WHERE id_persona = %s",
+                        [*persona_fields.values(), id_persona],
+                    )
+                if supplier_fields:
+                    parts = [f"{field} = %s" for field in supplier_fields]
+                    cur.execute(
+                        f"UPDATE proveedor SET {', '.join(parts)} WHERE id_proveedor = %s",
+                        [*supplier_fields.values(), supplier_id],
+                    )
+                return {"id_proveedor": supplier_id, "updated": True}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.delete("/suppliers/{supplier_id}", tags=["Operaciones"])
+async def delete_supplier(supplier_id: int, admin: dict = Depends(require_admin)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM proveedor WHERE id_proveedor = %s RETURNING id_proveedor", (supplier_id,))
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Proveedor no encontrado")
+                return {"deleted": True, "id_proveedor": row[0]}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.get("/suppliers/{supplier_id}/materials", tags=["Operaciones"])
+async def list_supplier_materials(supplier_id: int, user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT pm.id_pm, pm.id_material, m.nombre AS material,
+                              pm.precio_unitario, pm.tiempo_entrega_dias,
+                              pm.condiciones, pm.observaciones
+                       FROM proveedor_material pm
+                       JOIN material m ON m.id_material = pm.id_material
+                       WHERE pm.id_proveedor = %s
+                       ORDER BY m.nombre""",
+                    (supplier_id,),
+                )
+                return rows_as_dict(cur, cur.fetchall())
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar los materiales del proveedor")
+
+
+@app.post("/suppliers/{supplier_id}/materials", tags=["Operaciones"])
+async def add_supplier_material(supplier_id: int, payload: SupplierMaterialCreate, admin: dict = Depends(require_admin)):
+    if payload.precio_unitario < 0 or payload.tiempo_entrega_dias < 0:
+        raise HTTPException(status_code=422, detail="Precio y tiempo de entrega deben ser mayores o iguales a cero")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO proveedor_material
+                       (id_proveedor,id_material,precio_unitario,tiempo_entrega_dias,condiciones,observaciones)
+                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id_pm""",
+                    (supplier_id, payload.id_material, payload.precio_unitario,
+                     payload.tiempo_entrega_dias, payload.condiciones.strip(), payload.observaciones),
+                )
+                return {"id_pm": cur.fetchone()[0]}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.delete("/materials/{material_id}", tags=["Operaciones"])
+async def delete_material(material_id: int, admin: dict = Depends(require_admin)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM material WHERE id_material = %s RETURNING id_material", (material_id,))
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Material no encontrado")
+                return {"deleted": True, "id_material": row[0]}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+# ===================== INVENTARIO =====================
+@app.get("/inventory", tags=["Operaciones"])
+async def list_inventory(search: str = "", ubicacion: str = "", estado: str = "", user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT i.id_inventario, i.id_material, m.nombre AS material, tm.nombre AS tipo_material,
+                           i.cantidad, m.unidad_medida, i.ubicacion, i.lote, i.fecha_entrada,
+                           i.fecha_salida, i.estado, i.observaciones, i.created_at,
+                           CASE WHEN sc.material IS NOT NULL THEN TRUE ELSE FALSE END AS bajo_stock
+                    FROM inventario i
+                    JOIN material m ON m.id_material = i.id_material
+                    JOIN tipomaterial tm ON tm.id_tipo_material = m.id_tipo_material
+                    LEFT JOIN ai_text2sql.ai_v_stock_critico sc ON sc.material = m.nombre
+                    WHERE (%s = '' OR LOWER(m.nombre) LIKE LOWER(%s))
+                      AND (%s = '' OR COALESCE(LOWER(i.ubicacion),'') LIKE LOWER(%s))
+                      AND (%s = '' OR i.estado = %s)
+                    ORDER BY m.nombre, i.fecha_entrada DESC NULLS LAST
+                    """,
+                    (search, f"%{search}%", ubicacion, f"%{ubicacion}%", estado, estado),
+                )
+                return rows_as_dict(cur, cur.fetchall())
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar el inventario")
+
+
+@app.post("/inventory", tags=["Operaciones"])
+async def create_inventory(payload: InventoryCreate, user: dict = Depends(require_internal_user)):
+    if payload.cantidad < 0:
+        raise HTTPException(status_code=422, detail="La cantidad no puede ser negativa")
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO inventario
+                       (id_material,cantidad,ubicacion,lote,fecha_entrada,fecha_salida,estado,observaciones)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id_inventario""",
+                    (payload.id_material, payload.cantidad, payload.ubicacion, payload.lote,
+                     payload.fecha_entrada, payload.fecha_salida, payload.estado, payload.observaciones),
+                )
+                return {"id_inventario": cur.fetchone()[0]}
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
+@app.patch("/inventory/{inventory_id}", tags=["Operaciones"])
+async def update_inventory(inventory_id: int, payload: InventoryUpdate, user: dict = Depends(require_internal_user)):
+    fields = payload.model_dump(exclude_none=True)
+    if "cantidad" in fields and fields["cantidad"] < 0:
+        raise HTTPException(status_code=422, detail="La cantidad no puede ser negativa")
+    if not fields:
+        raise HTTPException(status_code=422, detail="No hay cambios para aplicar")
+    set_parts = []
+    values = []
+    for field, value in fields.items():
+        set_parts.append(f"{field} = %s")
+        values.append(value)
+    values.append(inventory_id)
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"UPDATE inventario SET {', '.join(set_parts)} WHERE id_inventario = %s RETURNING id_inventario", values)
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Registro de inventario no encontrado")
+                return {"id_inventario": row[0]}
+    except HTTPException:
+        raise
+    except psycopg.Error as exc:
+        raise database_write_error(exc)
+
+
 # ==============================================================================
+# ===================== DASHBOARD =====================
+@app.get("/dashboard/summary", tags=["Operaciones"])
+async def dashboard_summary(user: dict = Depends(require_internal_user)):
+    try:
+        with psycopg.connect(operational_db_url()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) FROM empleado WHERE estado=%s", ("Activo",))
+                active_employees = cur.fetchone()[0]
+                cur.execute("SELECT count(*) FROM material WHERE estado=%s", ("Activo",))
+                active_materials = cur.fetchone()[0]
+                cur.execute("SELECT count(*) FROM ai_text2sql.ai_v_stock_critico")
+                stock_warnings = cur.fetchone()[0]
+                cur.execute(
+                    """SELECT count(*) FROM ordentrabajo o
+                       JOIN estadoorden e ON e.id_estado=o.id_estado
+                       WHERE LOWER(e.nombre) NOT IN ('finalizada','cancelada')"""
+                )
+                active_orders = cur.fetchone()[0]
+                cur.execute(
+                    """SELECT e.nombre AS estado,count(*) AS total
+                       FROM ordentrabajo o JOIN estadoorden e ON e.id_estado=o.id_estado
+                       GROUP BY e.nombre ORDER BY e.nombre"""
+                )
+                orders_by_status = rows_as_dict(cur, cur.fetchall())
+                cur.execute(
+                    """SELECT o.id_orden,o.descripcion,o.fecha_creacion,o.fecha_fin_estimada,
+                              e.nombre AS estado,t.nombre AS tipo_tapizado,o.prioridad
+                       FROM ordentrabajo o
+                       JOIN estadoorden e ON e.id_estado=o.id_estado
+                       JOIN tipotapizado t ON t.id_tipo_tapizado=o.id_tipo_tapizado
+                       ORDER BY o.fecha_creacion DESC NULLS LAST,o.id_orden DESC LIMIT 8"""
+                )
+                recent_orders = rows_as_dict(cur, cur.fetchall())
+                return {
+                    "active_employees": active_employees,
+                    "active_materials": active_materials,
+                    "stock_warnings": stock_warnings,
+                    "active_orders": active_orders,
+                    "orders_by_status": orders_by_status,
+                    "recent_orders": recent_orders,
+                }
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="No fue posible consultar el resumen operativo")
+
+
 # ENDPOINT PRINCIPAL: TEXT-TO-SQL
 # ==============================================================================
 @app.post("/api/text-to-sql", tags=["IA"])
-async def text_to_sql(request: ConsultaRequest):
+async def text_to_sql(
+    request: ConsultaRequest,
+    user: dict = Depends(require_internal_user),
+):
     """
     Convierte una pregunta en lenguaje natural a SQL y devuelve los resultados.
 
@@ -204,6 +1330,12 @@ async def text_to_sql(request: ConsultaRequest):
         HTTPException 500: Si falla la conexión con Ollama o con Supabase.
     """
 
+    if not os.getenv("AI_READ_ONLY_DATABASE_URL"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El asistente seguro no está disponible: falta configurar la conexión de solo lectura",
+        )
+
     # --------------------------------------------------------------------------
     # PASO 1: Validación de entrada
     # --------------------------------------------------------------------------
@@ -225,9 +1357,10 @@ async def text_to_sql(request: ConsultaRequest):
 
 REGLAS ESTRICTAS:
 - Devuelve SOLO la consulta SQL, sin explicaciones, sin markdown, sin ```sql.
-- La consulta debe empezar con SELECT.
-- Usa únicamente las tablas y columnas del esquema proporcionado.
-- Si el usuario pregunta por "categorías", "tipos" o "clases", interpreta que se refiere a los catálogos (Rol, TipoMaterial, TipoTapizado, EstadoOrden).
+- Usa únicamente las tres vistas y columnas del esquema proporcionado.
+- Escribe las vistas con su esquema completo.
+- Si la pregunta no puede responderse con esas vistas, devuelve exactamente:
+  -- NO_SUPPORTED_QUERY
 
 ESQUEMA DE LA BASE DE DATOS:
 {ESQUEMA_BD}
@@ -262,7 +1395,11 @@ CONSULTA SQL:"""
             response.raise_for_status()  # Lanza excepción si el status >= 400.
             sql_generado = response.json().get("response", "").strip()
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al llamar a Ollama: {str(e)}")
+        logger.exception("Ollama request failed")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="No fue posible procesar la consulta con el asistente.",
+        ) from e
 
     # --------------------------------------------------------------------------
     # PASO 4: Sanitización de la salida del LLM
@@ -272,32 +1409,24 @@ CONSULTA SQL:"""
     # regex para obtener SQL puro y ejecutable. También se elimina el punto y
     # coma final para normalizar la consulta antes de la validación.
     # --------------------------------------------------------------------------
-    sql_limpio = sql_generado
-    if "```" in sql_limpio:
-        import re
-        match = re.search(r"```(?:sql)?\s*(.*?)```", sql_limpio, re.DOTALL)
-        if match:
-            sql_limpio = match.group(1).strip()
-    sql_limpio = sql_limpio.rstrip(";").strip()
+    sql_limpio = normalize_generated_sql(sql_generado)
+
+    if sql_limpio == NO_SUPPORTED_QUERY:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="La pregunta no puede responderse con las vistas operativas autorizadas.",
+        )
 
     # --------------------------------------------------------------------------
-    # PASO 5: Validación de seguridad (defensa en profundidad)
+    # PASO 5: Validación AST de seguridad
     # --------------------------------------------------------------------------
-    # Control crítico de seguridad: se verifica que la consulta generada
-    # comience con SELECT. Esto previene que un prompt malicioso induzca al
-    # LLM a generar consultas destructivas (DROP, DELETE, UPDATE, TRUNCATE)
-    # que comprometerían la integridad de los datos.
-    #
-    # En producción, se recomienda complementar con:
-    #   - Usuario de BD con permisos de solo lectura.
-    #   - Lista blanca de tablas permitidas.
-    #   - Análisis del árbol de sintaxis (AST) de la consulta.
-    # --------------------------------------------------------------------------
-    if not sql_limpio.lower().startswith("select"):
+    try:
+        sql_limpio = validate_sql(sql_limpio)
+    except SQLValidationError as exc:
         raise HTTPException(
             status_code=400,
-            detail=f"La IA generó una consulta no permitida: {sql_limpio[:100]}"
-        )
+            detail="La consulta generada no cumple la política de lectura.",
+        ) from exc
 
     # --------------------------------------------------------------------------
     # PASO 6: Ejecución de la consulta contra Supabase
@@ -310,14 +1439,23 @@ CONSULTA SQL:"""
     # el connection pooling de Supabase y evitar agotar el límite de conexiones
     # de la capa gratuita.
     # --------------------------------------------------------------------------
-    db_url = os.getenv("DATABASE_URL")
+    db_url = os.getenv("AI_READ_ONLY_DATABASE_URL")
     if not db_url:
-        raise HTTPException(status_code=500, detail="DATABASE_URL no configurada")
+        raise HTTPException(status_code=503, detail="Conexión de solo lectura no configurada")
 
     try:
         with psycopg.connect(db_url) as conn:
             with conn.cursor() as cur:
-                cur.execute(sql_limpio)
+                cur.execute(
+                    "SELECT set_config('statement_timeout', %s, true)",
+                    (str(AI_QUERY_TIMEOUT_MS),),
+                )
+                limited_sql = (
+                    "SELECT * FROM "
+                    f"({sql_limpio}) AS ai_text2sql_result "
+                    f"LIMIT {MAX_AI_ROWS}"
+                )
+                cur.execute(limited_sql)
 
                 # Se extraen dinámicamente los nombres de las columnas desde
                 # el metadata del cursor, lo que permite construir respuestas
@@ -327,8 +1465,12 @@ CONSULTA SQL:"""
 
                 # Conversión de tuplas a diccionarios para serialización JSON.
                 resultados = [dict(zip(columnas, fila)) for fila in filas]
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al ejecutar SQL: {str(e)}")
+    except psycopg.Error as e:
+        logger.exception("Text-to-SQL database query failed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No fue posible consultar la información operativa.",
+        ) from e
 
     # --------------------------------------------------------------------------
     # PASO 7: Respuesta estructurada al cliente
