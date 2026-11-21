@@ -1,34 +1,61 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import AppLayout from "./components/AppLayout";
-import ProtectedRoute from "./auth/ProtectedRoute";
+import RequireRole from "./auth/RequireRole";
 import LoginPage from "./pages/LoginPage";
+import PasswordRecoveryPage from "./pages/PasswordRecoveryPage";
+import AccessDeniedPage from "./pages/AccessDeniedPage";
+import NotFoundPage from "./pages/NotFoundPage";
 import DashboardPage from "./pages/DashboardPage";
 import EmployeesPage from "./pages/EmployeesPage";
-import AssistantPage from "./pages/AssistantPage";
 import MaterialsPage from "./pages/MaterialsPage";
-import InventoryPage from "./pages/InventoryPage";
 import SuppliersPage from "./pages/SuppliersPage";
 import WorkOrdersPage from "./pages/WorkOrdersPage";
+import ProfilePage from "./pages/ProfilePage";
+import UnavailablePage from "./pages/UnavailablePage";
+import QuoteRequestsPage from "./pages/QuoteRequestsPage";
+
+const InventoryPage = lazy(() => import("./pages/InventoryPage"));
+const InventoryCreatePage = lazy(() => import("./pages/InventoryCreatePage"));
+const InventoryEditPage = lazy(() => import("./pages/InventoryEditPage"));
+const InventoryDetailPage = lazy(() => import("./pages/InventoryDetailPage"));
+const InventoryMovementsPage = lazy(() => import("./pages/InventoryMovementsPage"));
+
+const staffRoles = ["admin", "bodega", "supervisor"] as const;
 
 export default function App() {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route element={<ProtectedRoute />}>
+      <Route path="/" element={<Navigate to="/admin" replace />} />
+      <Route path="/admin/login" element={<LoginPage />} />
+      <Route path="/admin/recuperar-contrasena" element={<PasswordRecoveryPage />} />
+      <Route path="/admin/acceso-denegado" element={<AccessDeniedPage />} />
+      <Route
+        path="/admin"
+        element={<RequireRole roles={[...staffRoles]} />}
+      >
         <Route element={<AppLayout />}>
-          <Route path="/" element={<Navigate to="/dashboard" replace />} />
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/materials" element={<MaterialsPage />} />
-          <Route path="/inventory" element={<InventoryPage />} />
-          <Route path="/suppliers" element={<SuppliersPage />} />
-          <Route path="/work-orders" element={<WorkOrdersPage />} />
-          <Route element={<ProtectedRoute roles={["admin"]} />}>
-            <Route path="/employees" element={<EmployeesPage />} />
-          </Route>
-          <Route path="/assistant" element={<AssistantPage />} />
+          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route path="dashboard" element={<DashboardPage />} />
+          <Route path="perfil" element={<ProfilePage />} />
+          <Route path="empleados" element={<RequireRole roles={["admin"]}><EmployeesPage /></RequireRole>} />
+          <Route path="inventario" element={<RequireRole roles={["admin", "bodega", "supervisor"]}><Suspense fallback={<div className="loading-page" role="status">Cargando inventario...</div>}><InventoryPage /></Suspense></RequireRole>} />
+          <Route path="inventario/nuevo" element={<RequireRole roles={["admin", "bodega"]}><Suspense fallback={<div className="loading-page" role="status">Cargando formulario...</div>}><InventoryCreatePage /></Suspense></RequireRole>} />
+          <Route path="inventario/movimientos" element={<RequireRole roles={["admin", "bodega", "supervisor"]}><Suspense fallback={<div className="loading-page" role="status">Cargando movimientos...</div>}><InventoryMovementsPage /></Suspense></RequireRole>} />
+          <Route path="inventario/:id/editar" element={<RequireRole roles={["admin", "bodega"]}><Suspense fallback={<div className="loading-page" role="status">Cargando artículo...</div>}><InventoryEditPage /></Suspense></RequireRole>} />
+          <Route path="inventario/:id" element={<RequireRole roles={["admin", "bodega", "supervisor"]}><Suspense fallback={<div className="loading-page" role="status">Cargando detalle...</div>}><InventoryDetailPage /></Suspense></RequireRole>} />
+          <Route path="materiales" element={<RequireRole roles={["admin", "bodega"]}><MaterialsPage /></RequireRole>} />
+          <Route path="proveedores" element={<RequireRole roles={["admin", "bodega"]}><SuppliersPage /></RequireRole>} />
+          <Route path="ordenes" element={<RequireRole roles={["admin", "bodega", "supervisor"]}><WorkOrdersPage /></RequireRole>} />
+          <Route path="ordenes/nueva" element={<RequireRole roles={["admin", "supervisor"]}><WorkOrdersPage /></RequireRole>} />
+          <Route path="ordenes/:id" element={<RequireRole roles={["admin", "bodega", "supervisor"]}><WorkOrdersPage /></RequireRole>} />
+          <Route path="ordenes/:id/editar" element={<RequireRole roles={["admin", "supervisor"]}><WorkOrdersPage /></RequireRole>} />
+          <Route path="solicitudes-cotizacion" element={<RequireRole roles={["admin", "supervisor"]}><QuoteRequestsPage /></RequireRole>} />
+          <Route path="asistente" element={<RequireRole roles={["admin"]}><UnavailablePage title="Asistente de IA" /></RequireRole>} />
+          <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );
 }
