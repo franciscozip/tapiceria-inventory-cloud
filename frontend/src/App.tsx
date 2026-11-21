@@ -1,5 +1,5 @@
-import { lazy, Suspense } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { lazy, Suspense, type ReactNode } from "react";
+import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import AppLayout from "./components/AppLayout";
 import RequireRole from "./auth/RequireRole";
 import LoginPage from "./pages/LoginPage";
@@ -14,6 +14,11 @@ import WorkOrdersPage from "./pages/WorkOrdersPage";
 import ProfilePage from "./pages/ProfilePage";
 import UnavailablePage from "./pages/UnavailablePage";
 import QuoteRequestsPage from "./pages/QuoteRequestsPage";
+import CatalogPage from "./public/pages/CatalogPage";
+import HomePage from "./public/pages/HomePage";
+import ProductDetailPage from "./public/pages/ProductDetailPage";
+import "./public/styles/home.css";
+import "./public/styles/index.css";
 
 const InventoryPage = lazy(() => import("./pages/InventoryPage"));
 const InventoryCreatePage = lazy(() => import("./pages/InventoryCreatePage"));
@@ -23,10 +28,30 @@ const InventoryMovementsPage = lazy(() => import("./pages/InventoryMovementsPage
 
 const staffRoles = ["admin", "bodega", "supervisor"] as const;
 
+function PublicSite({ children }: { children: ReactNode }) {
+  return <div className="public-site">{children}</div>;
+}
+
+function QuotePlaceholder() {
+  const [searchParams] = useSearchParams();
+  const productId = searchParams.get("producto");
+
+  return (
+    <Navigate
+      replace
+      to={productId ? `/producto/${productId}?cotizacion=pendiente` : "/catalogo"}
+    />
+  );
+}
+
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<Navigate to="/admin" replace />} />
+      <Route path="/" element={<PublicSite><HomePage /></PublicSite>} />
+      <Route path="/catalogo" element={<PublicSite><CatalogPage /></PublicSite>} />
+      <Route path="/producto/:id" element={<PublicSite><ProductDetailPage /></PublicSite>} />
+      <Route path="/cotizar" element={<QuotePlaceholder />} />
+      <Route path="/cotizacion" element={<QuotePlaceholder />} />
       <Route path="/admin/login" element={<LoginPage />} />
       <Route path="/admin/recuperar-contrasena" element={<PasswordRecoveryPage />} />
       <Route path="/admin/acceso-denegado" element={<AccessDeniedPage />} />
