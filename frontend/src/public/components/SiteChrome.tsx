@@ -58,7 +58,6 @@ export function Header() {
           </WhatsAppLink>
           <ButtonLink
             className="nav-quote"
-            title="Destino provisional: flujo de cotización pendiente"
             to="/cotizar"
           >
             Solicitar cotización
@@ -102,7 +101,7 @@ export function Footer() {
           </div>
           <div>
             <strong>Contacto</strong>
-            <Link title="Destino provisional: flujo de cotización pendiente" to="/cotizar">
+            <Link to="/cotizar">
               Solicitar cotización
             </Link>
             <WhatsAppLink className="">WhatsApp</WhatsAppLink>

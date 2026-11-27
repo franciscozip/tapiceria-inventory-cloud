@@ -1,7 +1,8 @@
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ButtonLink, Heading } from "../components/Primitives";
 import SiteChrome from "../components/SiteChrome";
-import { products } from "../data/products";
+import { fetchFeaturedProducts, type PublicCatalogProduct } from "../catalogSupabase";
 
 const photos = {
   hero: "https://images.unsplash.com/photo-1631869404868-2ae8de2e7264?auto=format&fit=crop&w=1400&q=85",
@@ -16,7 +17,26 @@ const photos = {
 };
 
 export default function HomePage() {
-  const featured = products.filter((product) => product.featured).slice(0, 3);
+  const [featured, setFeatured] = useState<PublicCatalogProduct[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setFeatured(await fetchFeaturedProducts());
+    } catch {
+      setError("No pudimos cargar las piezas destacadas. Revisa tu conexión e inténtalo nuevamente.");
+      setFeatured([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   return (
     <div id="inicio">
@@ -34,7 +54,7 @@ export default function HomePage() {
                   elegidos y atención en cada detalle.
                 </p>
                 <div className="hero-actions">
-                  <ButtonLink title="Destino provisional: P05 pendiente" to="/cotizar">
+                  <ButtonLink to="/cotizar">
                     Cotizar restauración
                   </ButtonLink>
                   <ButtonLink to="/catalogo" variant="secondary">Explorar catálogo</ButtonLink>
@@ -91,7 +111,7 @@ export default function HomePage() {
                     <li>Selección de telas y acabados</li>
                     <li>Trabajo artesanal en cada etapa</li>
                   </ul>
-                  <ButtonLink title="Destino provisional: P05 pendiente" to="/cotizar">
+                  <ButtonLink to="/cotizar">
                     Cotizar restauración
                   </ButtonLink>
                 </div>
@@ -129,7 +149,27 @@ export default function HomePage() {
                 <ButtonLink to="/catalogo" variant="text">Ver catálogo completo</ButtonLink>
               </div>
               <div className="product-grid">
-                {featured.map((product, index) => (
+                {loading && [1, 2, 3, 4].map((item) => (
+                  <article className="product-card" key={item} aria-hidden="true">
+                    <div className="product-image skeleton" />
+                    <div className="product-info"><div className="detail-skeleton__line skeleton" /></div>
+                  </article>
+                ))}
+                {!loading && error && (
+                  <div className="catalog-empty featured-error" role="alert">
+                    <Heading as="h3">No pudimos cargar los destacados</Heading>
+                    <p>{error}</p>
+                    <button className="button button--primary" type="button" onClick={() => void load()}>
+                      <span>Reintentar</span>
+                    </button>
+                  </div>
+                )}
+                {!loading && !error && featured.length === 0 && (
+                  <div className="catalog-empty" role="status">
+                    <Heading as="h3">Aún no hay piezas destacadas</Heading>
+                  </div>
+                )}
+                {!loading && !error && featured.map((product, index) => (
                   <article className="product-card" key={product.id}>
                     <Link
                       aria-label={`Ver detalle de ${product.name}`}

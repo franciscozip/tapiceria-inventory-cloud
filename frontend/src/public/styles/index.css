@@ -42,6 +42,7 @@
 
 .public-site button,
 .public-site input,
+.public-site textarea,
 .public-site a {
   font: inherit;
 }
@@ -1430,6 +1431,314 @@
 
   .public-site .product-specs > div {
     grid-template-columns: 100px 1fr;
+  }
+}
+
+/* Public quote request pages */
+.public-site .quote-heading {
+  padding: 78px 0 58px;
+  background: var(--ivory);
+  border-bottom: 1px solid var(--line);
+}
+
+.public-site .quote-heading__grid {
+  display: grid;
+  grid-template-columns: 1fr 420px;
+  align-items: end;
+  gap: 60px;
+}
+
+.public-site .quote-heading h1,
+.public-site .confirmation-panel h1 {
+  margin-top: 10px;
+  font-family: var(--serif);
+  font-size: clamp(52px, 7vw, 76px);
+  line-height: 0.92;
+  font-weight: 600;
+}
+
+.public-site .quote-heading__grid > p {
+  max-width: 420px;
+  color: rgba(58, 43, 35, 0.78);
+  line-height: 1.8;
+}
+
+.public-site .quote-section {
+  padding: 70px 0 100px;
+}
+
+.public-site .quote-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 64px;
+  align-items: start;
+}
+
+.public-site .quote-form {
+  padding: 42px;
+  background: var(--white);
+  border: 1px solid var(--line);
+}
+
+.public-site .quote-form__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.public-site .quote-form label,
+.public-site .quote-types {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  color: var(--walnut);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.public-site .quote-form input,
+.public-site .quote-form textarea {
+  width: 100%;
+  border: 1px solid rgba(58, 43, 35, 0.28);
+  border-radius: 0;
+  color: var(--walnut);
+  background: var(--cream);
+}
+
+.public-site .quote-form input {
+  height: 48px;
+  padding: 0 14px;
+}
+
+.public-site .quote-form textarea {
+  min-height: 150px;
+  padding: 14px;
+  resize: vertical;
+}
+
+.public-site .quote-field--wide {
+  grid-column: 1 / -1;
+}
+
+.public-site .quote-types {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.public-site .quote-types legend {
+  margin-bottom: 10px;
+  font-weight: 700;
+}
+
+.public-site .quote-types label {
+  min-height: 48px;
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--cream);
+  cursor: pointer;
+}
+
+.public-site .quote-types input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--leather);
+}
+
+.public-site .field-error {
+  color: #9b2f25;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.public-site .quote-related {
+  min-height: 66px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  background: var(--ivory);
+}
+
+.public-site .quote-related div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.public-site .quote-related button {
+  border: 0;
+  background: none;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.public-site .honeypot {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.public-site .quote-submit {
+  width: 100%;
+  margin-top: 28px;
+}
+
+.public-site .quote-submit:disabled,
+.public-site .button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  transform: none;
+}
+
+.public-site .quote-submit-error {
+  margin-top: 20px;
+  padding: 14px;
+  color: #7b2a22;
+  border: 1px solid rgba(155, 47, 37, 0.28);
+  background: #fff4f2;
+  line-height: 1.6;
+}
+
+.public-site .quote-alternative {
+  padding: 34px;
+  color: var(--white);
+  background: var(--walnut);
+}
+
+.public-site .quote-alternative h2 {
+  margin: 10px 0 18px;
+  font-family: var(--serif);
+  font-size: 38px;
+  line-height: 1;
+}
+
+.public-site .quote-alternative > p:not(.eyebrow) {
+  margin-bottom: 24px;
+  color: rgba(255, 253, 249, 0.78);
+  line-height: 1.7;
+}
+
+.public-site .quote-confirmation {
+  min-height: 620px;
+  display: grid;
+  align-items: center;
+  padding: 80px 0;
+  background: var(--ivory);
+}
+
+.public-site .confirmation-panel {
+  max-width: 760px;
+  padding: 60px;
+  text-align: center;
+  background: var(--white);
+  border: 1px solid var(--line);
+}
+
+.public-site .confirmation-mark {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 24px;
+  color: var(--white);
+  border-radius: 50%;
+  background: var(--olive);
+  font-family: var(--serif);
+  font-size: 24px;
+}
+
+.public-site .confirmation-panel dl {
+  max-width: 520px;
+  display: grid;
+  gap: 12px;
+  margin: 34px auto 24px;
+  padding: 20px;
+  background: var(--cream);
+  text-align: left;
+}
+
+.public-site .confirmation-panel dl div {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 16px;
+}
+
+.public-site .confirmation-panel dt {
+  color: var(--leather);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.public-site .confirmation-next {
+  margin-bottom: 28px;
+  font-family: var(--serif);
+  font-size: 24px;
+}
+
+.public-site .confirmation-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  .public-site .quote-heading__grid,
+  .public-site .quote-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .public-site .quote-heading__grid {
+    gap: 24px;
+  }
+
+  .public-site .quote-layout {
+    gap: 36px;
+  }
+}
+
+@media (max-width: 700px) {
+  .public-site .quote-heading {
+    padding: 54px 0 42px;
+  }
+
+  .public-site .quote-section {
+    padding: 42px 0 70px;
+  }
+
+  .public-site .quote-form {
+    padding: 24px 18px;
+  }
+
+  .public-site .quote-form__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .public-site .quote-field--wide {
+    grid-column: auto;
+  }
+
+  .public-site .confirmation-panel {
+    padding: 42px 20px;
+  }
+
+  .public-site .confirmation-panel dl div {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .public-site .confirmation-actions {
+    align-items: stretch;
+    flex-direction: column;
   }
 }
 

@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
 import AppLayout from "./components/AppLayout";
 import RequireRole from "./auth/RequireRole";
 import LoginPage from "./pages/LoginPage";
@@ -17,6 +17,8 @@ import QuoteRequestsPage from "./pages/QuoteRequestsPage";
 import CatalogPage from "./public/pages/CatalogPage";
 import HomePage from "./public/pages/HomePage";
 import ProductDetailPage from "./public/pages/ProductDetailPage";
+import QuotePage from "./public/pages/QuotePage";
+import QuoteConfirmationPage from "./public/pages/QuoteConfirmationPage";
 import "./public/styles/home.css";
 import "./public/styles/index.css";
 
@@ -32,26 +34,15 @@ function PublicSite({ children }: { children: ReactNode }) {
   return <div className="public-site">{children}</div>;
 }
 
-function QuotePlaceholder() {
-  const [searchParams] = useSearchParams();
-  const productId = searchParams.get("producto");
-
-  return (
-    <Navigate
-      replace
-      to={productId ? `/producto/${productId}?cotizacion=pendiente` : "/catalogo"}
-    />
-  );
-}
-
 export default function App() {
   return (
     <Routes>
       <Route path="/" element={<PublicSite><HomePage /></PublicSite>} />
       <Route path="/catalogo" element={<PublicSite><CatalogPage /></PublicSite>} />
       <Route path="/producto/:id" element={<PublicSite><ProductDetailPage /></PublicSite>} />
-      <Route path="/cotizar" element={<QuotePlaceholder />} />
-      <Route path="/cotizacion" element={<QuotePlaceholder />} />
+      <Route path="/cotizar" element={<PublicSite><QuotePage /></PublicSite>} />
+      <Route path="/cotizar/confirmacion" element={<PublicSite><QuoteConfirmationPage /></PublicSite>} />
+      <Route path="/cotizacion" element={<Navigate replace to="/cotizar" />} />
       <Route path="/admin/login" element={<LoginPage />} />
       <Route path="/admin/recuperar-contrasena" element={<PasswordRecoveryPage />} />
       <Route path="/admin/acceso-denegado" element={<AccessDeniedPage />} />

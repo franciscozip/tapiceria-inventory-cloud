@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
 import ProductCard from "../components/ProductCard";
 import {
   ArrowIcon,
@@ -9,7 +9,9 @@ import {
   WhatsAppLink,
 } from "../components/Primitives";
 import SiteChrome from "../components/SiteChrome";
-import { products, type Product, type ProductDetails } from "../data/products";
+import { supabaseConfigured } from "../../lib/supabase";
+import { fetchCatalogProducts, fetchProductById, fetchProductGallery, type PublicCatalogProduct } from "../catalogSupabase";
+import type { ProductDetails } from "../data/products";
 
 const detailLabels: Record<keyof ProductDetails, string> = {
   materials: "Materiales",
@@ -67,25 +69,26 @@ function DetailState({
   );
 }
 
-function ProductContent({ product }: { product: Product }) {
-  const [selectedImage, setSelectedImage] = useState(product.images[0]);
-  const related = useMemo(
-    () =>
-      products
-        .filter((item) => item.category === product.category && item.id !== product.id)
-        .sort((a, b) => a.order - b.order)
-        .slice(0, 4),
-    [product],
-  );
+function ProductContent({
+  product,
+  gallery,
+  related,
+}: {
+  product: PublicCatalogProduct;
+  gallery: string[];
+  related: PublicCatalogProduct[];
+}) {
+  const [selectedImage, setSelectedImage] = useState(gallery[0] ?? product.images[0]);
+  const images = gallery.length ? gallery : product.images;
   const details = Object.entries(product.details ?? {}).filter((entry) => Boolean(entry[1])) as [
     keyof ProductDetails,
     string,
   ][];
-  const simpleName = product.name.replace(" — referencia", "");
+  const simpleName = product.name.replace(" — referencia", "").replace(" (demo)", "");
 
   useEffect(() => {
-    setSelectedImage(product.images[0]);
-  }, [product]);
+    setSelectedImage(images[0] ?? "");
+  }, [product, images]);
 
   return (
     <main className="product-detail">
@@ -106,12 +109,16 @@ function ProductContent({ product }: { product: Product }) {
         <section className="detail-layout">
           <div className="product-gallery">
             <figure className="product-main-image">
-              <img alt={`Fotografía de referencia de ${simpleName}`} src={selectedImage} />
-              <figcaption>Imagen provisional de referencia</figcaption>
+              {selectedImage ? (
+                <img alt={`Fotografía de ${simpleName}`} src={selectedImage} />
+              ) : (
+                <div className="product-no-image">Imagen no disponible</div>
+              )}
+              <figcaption>{supabaseConfigured ? "Galería del producto" : "Imagen (demo)"}</figcaption>
             </figure>
-            {product.images.length > 1 && (
+            {images.length > 1 && (
               <div aria-label="Seleccionar fotografía" className="product-thumbnails" role="group">
-                {product.images.map((image, index) => (
+                {images.map((image, index) => (
                   <button
                     aria-label={`Ver fotografía ${index + 1} de ${simpleName}`}
                     aria-pressed={selectedImage === image}
@@ -130,7 +137,7 @@ function ProductContent({ product }: { product: Product }) {
           <div className="product-copy">
             <p className="eyebrow">Referencia de catálogo · {product.category}</p>
             <Heading as="h1">{product.name}</Heading>
-            <p className="provisional-note">Contenido provisional para referencia visual.</p>
+            {!supabaseConfigured && <p className="provisional-note">Contenido provisional (demo).</p>}
             <p className="product-description">{product.description}</p>
 
             {details.length > 0 && (
@@ -146,7 +153,6 @@ function ProductContent({ product }: { product: Product }) {
 
             <div className="product-actions">
               <ButtonLink
-                title="Destino provisional: P05 aún no está implementada"
                 to={`/cotizar?producto=${product.id}`}
               >
                 Solicitar cotización
@@ -158,7 +164,6 @@ function ProductContent({ product }: { product: Product }) {
                 <WhatsAppIcon />
                 <span>Contactar por WhatsApp</span>
               </WhatsAppLink>
-              <small>P05 está pendiente; el producto quedará enviado como referencia.</small>
             </div>
           </div>
         </section>
@@ -188,31 +193,67 @@ function ProductContent({ product }: { product: Product }) {
 
 export default function ProductDetailPage() {
   const { id } = useParams();
-  const [searchParams] = useSearchParams();
-  const product = products.find((item) => item.id === id);
-  const previewState = searchParams.get("estado");
+  const [product, setProduct] = useState<PublicCatalogProduct | null>(null);
+  const [gallery, setGallery] = useState<string[]>([]);
+  const [related, setRelated] = useState<PublicCatalogProduct[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    if (!id) return;
+    setLoading(true);
+    setError("");
+    try {
+      const [loadedProduct, loadedGallery, catalog] = await Promise.all([
+        fetchProductById(id),
+        fetchProductGallery(id),
+        fetchCatalogProducts(),
+      ]);
+      setProduct(loadedProduct);
+      setGallery(loadedGallery);
+      setRelated(
+        loadedProduct
+          ? catalog
+              .filter((item) => item.category === loadedProduct.category && item.id !== loadedProduct.id)
+              .sort((a, b) => a.order - b.order)
+              .slice(0, 4)
+          : [],
+      );
+    } catch {
+      setError("No pudimos cargar la información en este momento. Revisa tu conexión e inténtalo nuevamente.");
+      setProduct(null);
+      setGallery([]);
+      setRelated([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
+    void load();
+  }, [load]);
+
+  useEffect(() => {
     document.title = product ? `${product.name} | Cuero Vivo` : "Producto no encontrado | Cuero Vivo";
   }, [product]);
 
   return (
     <SiteChrome>
-      {previewState === "carga" ? (
+      {loading ? (
         <ProductSkeleton />
-      ) : previewState === "error" ? (
+      ) : error ? (
         <DetailState
           action="retry"
-          description="No pudimos cargar la información en este momento. Revisa tu conexión e inténtalo nuevamente."
+          description={error}
           title="Algo salió mal"
         />
       ) : product ? (
-        <ProductContent product={product} />
+        <ProductContent product={product} gallery={gallery} related={related} />
       ) : (
         <DetailState
           action="catalog"
-          description="La referencia que buscas no existe o ya no está disponible en este catálogo provisional."
+          description="La referencia que buscas no existe o ya no está disponible en el catálogo."
           title="Producto no encontrado"
         />
       )}

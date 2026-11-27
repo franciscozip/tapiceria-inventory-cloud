@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import ProductCard from "../components/ProductCard";
 import { ArrowIcon, ButtonLink, Heading, WhatsAppIcon, WhatsAppLink } from "../components/Primitives";
 import SiteChrome from "../components/SiteChrome";
-import { categories, products, type CategoryFilter } from "../data/products";
+import { supabaseConfigured } from "../../lib/supabase";
+import { fetchCatalogProducts, type PublicCatalogProduct } from "../catalogSupabase";
 
 function SearchIcon() {
   return (
@@ -26,8 +27,33 @@ function normalize(value: string) {
 }
 
 export default function CatalogPage() {
-  const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("Todos");
+  const [selectedCategory, setSelectedCategory] = useState("Todos");
   const [search, setSearch] = useState("");
+  const [products, setProducts] = useState<PublicCatalogProduct[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setProducts(await fetchCatalogProducts());
+    } catch {
+      setError("No pudimos cargar el catálogo. Revisa tu conexión e inténtalo nuevamente.");
+      setProducts([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const categories = useMemo(
+    () => ["Todos", ...Array.from(new Set(products.map((product) => product.category).filter(Boolean))).sort()],
+    [products],
+  );
 
   const filteredProducts = useMemo(() => {
     const query = normalize(search.trim());
@@ -37,7 +63,7 @@ export default function CatalogPage() {
           selectedCategory === "Todos" || product.category === selectedCategory;
         return matchesCategory && (!query || normalize(product.name).includes(query));
       })
-      .sort((a, b) => a.order - b.order);
+      .sort((a, b) => Number(b.featured) - Number(a.featured) || a.order - b.order);
   }, [search, selectedCategory]);
 
   const filtersActive = selectedCategory !== "Todos" || search.trim() !== "";
@@ -118,10 +144,21 @@ export default function CatalogPage() {
                 <p>
                   {filteredProducts.length} {filteredProducts.length === 1 ? "pieza" : "piezas"}
                 </p>
-                <p>Imágenes y nombres provisionales para referencia visual</p>
+                <p>{!supabaseConfigured ? "Datos provisionales (demo)" : "Catálogo actualizado"}</p>
               </div>
 
-              {filteredProducts.length ? (
+              {loading ? (
+                <div className="catalog-empty" role="status">Cargando catálogo...</div>
+              ) : error ? (
+                <div className="catalog-empty" role="alert">
+                  <Heading>Algo salió mal</Heading>
+                  <p>{error}</p>
+                  <button className="button button--primary" type="button" onClick={() => void load()}>
+                    <span>Reintentar</span>
+                    <ArrowIcon />
+                  </button>
+                </div>
+              ) : filteredProducts.length ? (
                 <div className="catalog-grid">
                   {filteredProducts.map((product) => (
                     <ProductCard key={product.id} product={product} />
@@ -151,7 +188,6 @@ export default function CatalogPage() {
               </div>
               <div className="cta-actions">
                 <ButtonLink
-                  title="Destino provisional: flujo de cotización pendiente"
                   to="/cotizar"
                   variant="light"
                 >
