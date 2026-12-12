@@ -12,7 +12,7 @@ import MaterialsPage from "./pages/MaterialsPage";
 import SuppliersPage from "./pages/SuppliersPage";
 import WorkOrdersPage from "./pages/WorkOrdersPage";
 import ProfilePage from "./pages/ProfilePage";
-import UnavailablePage from "./pages/UnavailablePage";
+import AssistantPage from "./pages/AssistantPage";
 import QuoteRequestsPage from "./pages/QuoteRequestsPage";
 import CatalogPage from "./public/pages/CatalogPage";
 import HomePage from "./public/pages/HomePage";
@@ -66,8 +66,8 @@ export default function App() {
           <Route path="ordenes/nueva" element={<RequireRole roles={["admin", "supervisor"]}><WorkOrdersPage /></RequireRole>} />
           <Route path="ordenes/:id" element={<RequireRole roles={["admin", "bodega", "supervisor"]}><WorkOrdersPage /></RequireRole>} />
           <Route path="ordenes/:id/editar" element={<RequireRole roles={["admin", "supervisor"]}><WorkOrdersPage /></RequireRole>} />
-          <Route path="solicitudes-cotizacion" element={<RequireRole roles={["admin", "supervisor"]}><QuoteRequestsPage /></RequireRole>} />
-          <Route path="asistente" element={<RequireRole roles={["admin"]}><UnavailablePage title="Asistente de IA" /></RequireRole>} />
+          <Route path="solicitudes-cotizacion" element={<RequireRole roles={["admin"]}><QuoteRequestsPage /></RequireRole>} />
+          <Route path="asistente" element={<RequireRole roles={["admin", "supervisor", "bodega"]}><AssistantPage /></RequireRole>} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

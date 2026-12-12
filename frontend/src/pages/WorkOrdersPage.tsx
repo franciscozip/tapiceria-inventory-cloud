@@ -34,6 +34,8 @@ export default function WorkOrdersPage() {
   const isCreate = location.pathname.endsWith("/nueva");
   const isEdit = location.pathname.endsWith("/editar");
   const canWrite = role === "admin" || role === "supervisor";
+  const canRegisterConsumption = role === "admin" || role === "bodega";
+  const canManageQuotes = role === "admin";
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -67,6 +69,9 @@ export default function WorkOrdersPage() {
     setLoading(true);
     setError("");
     try {
+      const quoteQuery = canManageQuotes
+        ? client.from("solicitud_cotizacion").select("*")
+        : Promise.resolve({ data: [] as Row[], error: null });
       const [
         statusResponse,
         orderResponse,
@@ -87,7 +92,7 @@ export default function WorkOrdersPage() {
         client.from("tipo_servicio").select("*").order("nombre"),
         client.from("tipotapizado").select("*").order("nombre"),
         client.from("producto").select("*").order("nombre"),
-        client.from("solicitud_cotizacion").select("*"),
+        quoteQuery,
         client.from("material").select("*").order("nombre"),
       ]);
       for (const response of [
@@ -115,7 +120,7 @@ export default function WorkOrdersPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManageQuotes]);
 
   const loadDetail = useCallback(async (orderId: number) => {
     const client = supabase;
@@ -127,6 +132,9 @@ export default function WorkOrdersPage() {
     setLoading(true);
     setError("");
     try {
+      const quoteQuery = canManageQuotes
+        ? client.from("solicitud_cotizacion").select("*")
+        : Promise.resolve({ data: [] as Row[], error: null });
       const [
         orderResponse,
         peopleResponse,
@@ -150,7 +158,7 @@ export default function WorkOrdersPage() {
         client.from("tipo_servicio").select("*"),
         client.from("tipotapizado").select("*"),
         client.from("producto").select("*"),
-        client.from("solicitud_cotizacion").select("*"),
+        quoteQuery,
         client.from("material").select("*"),
         client.from("ordentrabajo_material").select("*").eq("id_orden", orderId),
         client.from("ordentrabajo_empleado").select("*").eq("id_orden", orderId),
@@ -194,7 +202,7 @@ export default function WorkOrdersPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManageQuotes]);
 
   useEffect(() => {
     if (id) {
@@ -368,7 +376,8 @@ export default function WorkOrdersPage() {
       serviceTypes={serviceTypes}
       upholsteryTypes={upholsteryTypes}
       products={products}
-      quotes={quotes}
+      quotes={canManageQuotes ? quotes : []}
+      canManageQuotes={canManageQuotes}
       statuses={statuses}
       selectedOrder={selectedOrder}
       locationState={location.state}
@@ -385,13 +394,15 @@ export default function WorkOrdersPage() {
       loading={loading}
       error={error}
       canWrite={canWrite}
+      canRegisterConsumption={canRegisterConsumption}
+      canManageQuotes={canManageQuotes}
       people={people}
       employees={employees}
       employeePeople={employeePeople}
       serviceTypes={serviceTypes}
       upholsteryTypes={upholsteryTypes}
       products={products}
-      quotes={quotes}
+      quotes={canManageQuotes ? quotes : []}
       materials={materials}
       consumed={orderMaterials}
       assignments={assignments}
@@ -416,6 +427,7 @@ interface FormProps {
   upholsteryTypes: Row[];
   products: Row[];
   quotes: Row[];
+  canManageQuotes: boolean;
   statuses: Row[];
   selectedOrder: Row | null;
   locationState: unknown;
@@ -427,7 +439,9 @@ interface FormProps {
 
 function OrderForm(props: FormProps) {
   const state = props.locationState as Row | null;
-  const quote = props.mode === "create" && state?.quote ? state.quote as Row : null;
+  const quote = props.canManageQuotes && props.mode === "create" && state?.quote
+    ? state.quote as Row
+    : null;
   const order = props.selectedOrder;
   const [loading, setLoading] = useState(props.mode === "edit");
   const [saving, setSaving] = useState(false);
@@ -620,7 +634,7 @@ function OrderForm(props: FormProps) {
           <label>Tipo de servicio<select value={serviceId} onChange={(event) => setServiceId(event.target.value)} required><option value="">Seleccione</option>{props.serviceTypes.map((service) => <option key={text(service.id_tipo_servicio)} value={text(service.id_tipo_servicio)}>{text(service.nombre)}</option>)}</select></label>
           <label>Tipo de tapizado<select value={upholsteryId} onChange={(event) => setUpholsteryId(event.target.value)} required><option value="">Seleccione</option>{props.upholsteryTypes.map((type) => <option key={text(type.id_tipo_tapizado)} value={text(type.id_tipo_tapizado)}>{text(type.nombre)}</option>)}</select></label>
           <label>Producto relacionado (opcional)<select value={productId} onChange={(event) => setProductId(event.target.value)}><option value="">Sin producto</option>{props.products.map((product) => <option key={text(product.id_producto)} value={text(product.id_producto)}>{text(product.nombre)}</option>)}</select></label>
-          <label>Cotización de origen (opcional)<select value={quoteId} onChange={(event) => setQuoteId(event.target.value)}><option value="">Sin cotización</option>{props.quotes.map((quote) => <option key={text(quote.id_cotizacion)} value={text(quote.id_cotizacion)}>{text(quote.nombre_cliente)}</option>)}</select></label>
+          {props.canManageQuotes && <label>Cotización de origen (opcional)<select value={quoteId} onChange={(event) => setQuoteId(event.target.value)}><option value="">Sin cotización</option>{props.quotes.map((quote) => <option key={text(quote.id_cotizacion)} value={text(quote.id_cotizacion)}>{text(quote.nombre_cliente)}</option>)}</select></label>}
           <label>Responsable<select value={responsibleId} onChange={(event) => setResponsibleId(event.target.value)}><option value="">Sin asignar</option>{props.employees.map((employee) => {
             const person = employeePeopleById.get(text(employee.id_persona));
             return <option key={text(employee.id_empleado)} value={text(employee.id_empleado)}>{text(person?.nombre)} {text(person?.apellido1)}</option>;
@@ -645,6 +659,8 @@ interface DetailProps {
   loading: boolean;
   error: string;
   canWrite: boolean;
+  canRegisterConsumption: boolean;
+  canManageQuotes: boolean;
   people: Row[];
   employees: Row[];
   employeePeople: Row[];
@@ -704,7 +720,7 @@ function OrderDetail(props: DetailProps) {
 
   const addConsumedMaterial = async (event: FormEvent) => {
     event.preventDefault();
-    if (!props.canWrite || !supabase) return;
+    if (!props.canRegisterConsumption || !supabase) return;
     const quantity = Number(materialQuantity);
     if (!materialId || !Number.isFinite(quantity) || quantity <= 0) {
       setDetailError("La cantidad debe ser mayor que cero y el material es obligatorio.");
@@ -781,7 +797,7 @@ function OrderDetail(props: DetailProps) {
           <div><dt>Tipo de servicio</dt><dd>{text(service?.nombre) || "Sin definir"}</dd></div>
           <div><dt>Tipo de tapizado</dt><dd>{text(upholstery?.nombre) || "Sin definir"}</dd></div>
           <div><dt>Producto relacionado</dt><dd>{text(product?.nombre) || "Sin producto"}</dd></div>
-          <div><dt>Cotización de origen</dt><dd>{text(quote?.nombre_cliente) || "Sin cotización"}</dd></div>
+          {props.canManageQuotes && <div><dt>Cotización de origen</dt><dd>{text(quote?.nombre_cliente) || "Sin cotización"}</dd></div>}
           <div><dt>Fecha de inicio</dt><dd>{displayDate(order.fecha_inicio)}</dd></div>
           <div><dt>Entrega estimada</dt><dd>{displayDate(order.fecha_fin_estimada)}</dd></div>
           <div><dt>Fecha real de entrega</dt><dd>{displayDate(order.fecha_entrega_real)}</dd></div>
@@ -824,7 +840,7 @@ function OrderDetail(props: DetailProps) {
             })}
           </ul>
         )}
-        {props.canWrite && (
+        {props.canRegisterConsumption && (
           <form className="order-material-form" onSubmit={addConsumedMaterial}>
             <label>Material<select value={materialId} onChange={(event) => setMaterialId(event.target.value)} required><option value="">Seleccione</option>{props.materials.map((material) => <option key={text(material.id_material)} value={text(material.id_material)}>{text(material.nombre)} ({text(material.unidad_medida)})</option>)}</select></label>
             <label>Cantidad<input type="number" min="0.01" step="0.01" value={materialQuantity} onChange={(event) => setMaterialQuantity(event.target.value)} required /></label>

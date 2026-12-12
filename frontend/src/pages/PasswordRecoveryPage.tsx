@@ -32,7 +32,7 @@ export default function PasswordRecoveryPage() {
   return (
     <main className="standalone-shell">
       <section className="standalone-card">
-        <div className="brand-mark">CV</div>
+        <img className="brand-logo standalone-logo" src="/cuero-vivo-logo.jpg" alt="Cuero Vivo" />
         <p className="eyebrow">Sistema administrativo</p>
         <h1>Recuperar contraseña</h1>
         <p className="muted">Ingresa tu correo y, si corresponde, recibirás instrucciones para recuperar el acceso.</p>

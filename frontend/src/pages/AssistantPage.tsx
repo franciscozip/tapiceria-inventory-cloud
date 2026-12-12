@@ -7,6 +7,7 @@ interface AssistantResponse {
   sql_generado: string;
   total_filas: number;
   resultados: Array<Record<string, unknown>>;
+  interpretacion: string;
 }
 
 interface Message {
@@ -84,7 +85,7 @@ export default function AssistantPage() {
               </div>
             </article>
           ))}
-          {loading && <div className="assistant-loading"><Bot size={16} /> Qwen está preparando la consulta...</div>}
+          {loading && <div className="assistant-loading"><Bot size={16} /> Qwen está consultando y analizando los resultados...</div>}
         </div>
         {error && <div className="alert error">{error}</div>}
         <form onSubmit={submit} className="assistant-form">
@@ -101,6 +102,10 @@ function AssistantResult({ response }: { response: AssistantResponse }) {
   const columns = response.resultados.length ? Object.keys(response.resultados[0]) : [];
   return (
     <div className="assistant-result">
+      <section className="ai-analysis" aria-label="Análisis de IA">
+        <h3>Análisis de IA</h3>
+        <p>{response.interpretacion || "No fue posible generar el análisis de IA. Los resultados de la consulta siguen disponibles."}</p>
+      </section>
       <details>
         <summary><ChevronDown size={16} /> SQL generado</summary>
         <pre>{response.sql_generado}</pre>

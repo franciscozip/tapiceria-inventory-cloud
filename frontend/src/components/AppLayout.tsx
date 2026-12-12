@@ -1,17 +1,19 @@
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  Bot, ClipboardList, LayoutDashboard, LogOut, Menu, Package, UserRound, Users, X,
+  Bot, ClipboardList, FileText, Layers, LayoutDashboard, LogOut, Menu, Package, Truck, UserRound, Users, X,
 } from "lucide-react";
 import { useAuth, type AppRole } from "../auth/AuthContext";
 
 const navigation = [
   { to: "/admin/dashboard", label: "Dashboard", icon: LayoutDashboard, roles: ["admin", "bodega", "supervisor"] },
   { to: "/admin/empleados", label: "Empleados", icon: Users, roles: ["admin"] },
-  { to: "/admin/inventario", label: "Inventario", icon: Package, roles: ["admin", "bodega"] },
+  { to: "/admin/inventario", label: "Inventario", icon: Package, roles: ["admin", "bodega", "supervisor"] },
+  { to: "/admin/materiales", label: "Materiales", icon: Layers, roles: ["admin", "bodega"] },
+  { to: "/admin/proveedores", label: "Proveedores", icon: Truck, roles: ["admin", "bodega"] },
   { to: "/admin/ordenes", label: "Órdenes de trabajo", icon: ClipboardList, roles: ["admin", "bodega", "supervisor"] },
-  { to: "/admin/solicitudes-cotizacion", label: "Solicitudes de cotización", icon: ClipboardList, roles: ["admin", "supervisor"] },
-  { to: "/admin/asistente", label: "Asistente de IA", icon: Bot, roles: ["admin"] },
+  { to: "/admin/solicitudes-cotizacion", label: "Solicitudes de cotización", icon: FileText, roles: ["admin"] },
+  { to: "/admin/asistente", label: "Asistente de IA", icon: Bot, roles: ["admin", "supervisor", "bodega"] },
   { to: "/admin/perfil", label: "Perfil", icon: UserRound, roles: ["admin", "bodega", "supervisor"] },
 ];
 
@@ -19,6 +21,8 @@ const sectionTitles: Record<string, string> = {
   dashboard: "Dashboard",
   empleados: "Empleados",
   inventario: "Inventario",
+  materiales: "Materiales",
+  proveedores: "Proveedores",
   movimientos: "Movimientos de inventario",
   nuevo: "Agregar artículo",
   editar: "Editar artículo",
@@ -61,8 +65,11 @@ export default function AppLayout() {
     <div className="app-shell">
       <aside className={`sidebar${menuOpen ? " open" : ""}`}>
         <div className="sidebar-brand">
-          <div className="brand-mark">CV</div>
-          <strong>Cuero Vivo</strong>
+          <img src="/cuero-vivo-logo.jpg" alt="" />
+          <div className="sidebar-brand-copy">
+            <strong>Cuero Vivo</strong>
+            <span>Gestión del taller</span>
+          </div>
         </div>
         <nav id="admin-navigation" aria-label="Navegación administrativa">
           {navigation

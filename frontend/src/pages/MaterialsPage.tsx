@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Plus, Search, Trash2, Pencil } from "lucide-react";
+import { useAuth } from "../auth/AuthContext";
 import { apiFetch } from "../lib/api";
 
 interface Material {
@@ -12,6 +13,9 @@ interface Material {
 }
 
 export default function MaterialsPage() {
+  const { role } = useAuth();
+  const canManageMaterials = role === "admin" || role === "bodega";
+  const canDeleteMaterials = role === "admin";
   const [items, setItems] = useState<Material[]>([]);
   const [types, setTypes] = useState<Array<{ id_tipo_material: number; nombre: string }>>([]);
   const [search, setSearch] = useState("");
@@ -45,6 +49,7 @@ export default function MaterialsPage() {
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (!canManageMaterials) return;
     setError("");
     try {
       await apiFetch(editing === null ? "/materials" : `/materials/${editing}`, {
@@ -64,6 +69,7 @@ export default function MaterialsPage() {
   };
 
   const edit = (item: Material) => {
+    if (!canManageMaterials) return;
     setEditing(item.id_material);
     setNombre(item.nombre);
     setIdTipo(String(item.id_tipo_material));
@@ -73,6 +79,7 @@ export default function MaterialsPage() {
   };
 
   const remove = async (material: Material) => {
+    if (!canDeleteMaterials) return;
     if (!window.confirm(`¿Eliminar el material "${material.nombre}"?`)) return;
     try {
       await apiFetch(`/materials/${material.id_material}`, { method: "DELETE" });
@@ -86,9 +93,9 @@ export default function MaterialsPage() {
     <div>
       <section className="page-heading">
         <div><p>Inventario</p><h1>Materiales</h1></div>
-        <button className="primary-button compact" onClick={() => { setEditing(null); setNombre(""); setIdTipo(""); setUnidad(""); setEstado("Activo"); setShowForm((value) => !value); }}><Plus size={18} /> Nuevo material</button>
+        {canManageMaterials && <button className="primary-button compact" onClick={() => { setEditing(null); setNombre(""); setIdTipo(""); setUnidad(""); setEstado("Activo"); setShowForm((value) => !value); }}><Plus size={18} /> Nuevo material</button>}
       </section>
-      {showForm && (
+      {showForm && canManageMaterials && (
         <form className="panel form-panel" onSubmit={save}>
           <label>Nombre<input value={nombre} onChange={(event) => setNombre(event.target.value)} required /></label>
           <label>Tipo<select value={idTipo} onChange={(event) => setIdTipo(event.target.value)} required><option value="">Seleccione</option>{types.map((type) => <option value={type.id_tipo_material} key={type.id_tipo_material}>{type.nombre}</option>)}</select></label>
@@ -106,7 +113,7 @@ export default function MaterialsPage() {
         {!loading && !error && items.length === 0 && <div className="empty-state">No hay materiales registrados.</div>}
         {!loading && items.length > 0 && (
           <div className="table-wrap"><table><thead><tr><th>Material</th><th>Tipo</th><th>Unidad</th><th>Estado</th><th></th></tr></thead>
-            <tbody>{items.map((item) => <tr key={item.id_material}><td>{item.nombre}</td><td>{item.tipo_material}</td><td>{item.unidad_medida}</td><td><span className={item.estado === "Activo" ? "status active" : "status"}>{item.estado}</span></td><td><button className="icon-button" onClick={() => edit(item)} title="Editar"><Pencil size={18} /></button><button className="icon-button" onClick={() => void remove(item)} title="Eliminar"><Trash2 size={18} /></button></td></tr>)}</tbody>
+            <tbody>{items.map((item) => <tr key={item.id_material}><td>{item.nombre}</td><td>{item.tipo_material}</td><td>{item.unidad_medida}</td><td><span className={item.estado === "Activo" ? "status active" : "status"}>{item.estado}</span></td><td>{canManageMaterials && <button className="icon-button" onClick={() => edit(item)} title="Editar"><Pencil size={18} /></button>}{canDeleteMaterials && <button className="icon-button" onClick={() => void remove(item)} title="Eliminar"><Trash2 size={18} /></button>}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>

@@ -20,7 +20,7 @@ export default function AccessDeniedPage() {
   return (
     <main className="standalone-shell">
       <section className="standalone-card state-card">
-        <div className="brand-mark">CV</div>
+        <img className="brand-logo standalone-logo" src="/cuero-vivo-logo.jpg" alt="Cuero Vivo" />
         <p className="eyebrow">Sistema administrativo</p>
         <h1>Acceso denegado</h1>
         <p className="muted">Tu cuenta no está activa o no tiene permisos para ingresar al sistema administrativo.</p>

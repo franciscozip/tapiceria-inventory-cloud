@@ -44,7 +44,7 @@ export default function LoginPage() {
   return (
     <main className="login-shell admin-login-shell">
       <section className="login-brand">
-        <div className="brand-mark">CV</div>
+        <img className="brand-logo login-logo" src="/cuero-vivo-logo.jpg" alt="" />
         <div>
           <p>Administración interna</p>
           <h1>Cuero Vivo</h1>
